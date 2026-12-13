@@ -354,6 +354,69 @@ local function read_config()
     return config;
 end
 
+-- Presentation only. Keep the renderer here: the addon updater ships this file
+-- alone. Never put font markup in the six saved lines or the goal snapshot.
+local hud_columns = 82; -- Two goal rows and six activity entries, without wrapping.
+local hud_gold = 'FFFFD683';
+local hud_mint = 'FF85E9D5';
+local hud_muted = 'FFB6C9DF';
+
+local function hud_color(argb, text)
+    if (text == '') then return ''; end
+    return '|c' .. argb .. '|' .. text .. '|r';
+end
+
+local function hud_label(value, limit)
+    -- Leave ordinary " | " separators intact, but not Ashita color/reset tags.
+    local text = value:gsub('%c', ' '):gsub('|([cCrR])', '| %1');
+    if (#text <= limit) then
+        return text;
+    end
+
+    -- Retain the end (e.g. an outcome or rate) as well as the subject.
+    -- Byte budgets are conservative; don't split a UTF-8 character at a cut.
+    local tail_bytes = 18;
+    local left = limit - 3 - tail_bytes;
+    while (left > 0 and text:sub(left + 1, left + 1):match('[\128-\191]')) do
+        left = left - 1;
+    end
+    local tail = text:sub(-tail_bytes):gsub('^[\128-\191]+', '');
+    return text:sub(1, left) .. '...' .. tail;
+end
+
+local activity_channels =
+{
+    { 'movement ', 'MOVE' },
+    { 'target ', 'TARGET' },
+    { 'heading ', 'HEADING' },
+    { 'gameplay command ', 'COMMAND' },
+    { 'activity feed ', 'FEED' },
+};
+
+local function activity_text(lines)
+    local rows =
+    {
+        hud_color(hud_mint, 'AGENT ACTIVITY - LOCAL ONLY') .. hud_color(hud_gold, '    > LATEST'),
+    };
+    for i, line in ipairs(lines) do
+        local clock, detail = line:match('^%[(.-)%] (.+)$');
+        detail = detail or line;
+        local channel = 'INPUT'; -- Pulse summaries start with the input name.
+        for _, pair in ipairs(activity_channels) do
+            if (detail:sub(1, #pair[1]) == pair[1]) then
+                channel = pair[2];
+                detail = detail:sub(#pair[1] + 1);
+                break;
+            end
+        end
+        local latest = i == #lines;
+        rows[#rows + 1] =
+            hud_color(latest and hud_gold or hud_muted, (latest and '> ' or '  ') .. (clock or '--:--:--')) ..
+            hud_color(hud_mint, ('  %-7s  '):fmt(channel)) .. hud_label(detail, hud_columns - 21);
+    end
+    return table.concat(rows, '\n');
+end
+
 local function display_activity_event(message)
     if (not bridge.activity_feed_enabled) then
         return;
@@ -379,9 +442,7 @@ local function display_activity_event(message)
             table.remove(bridge.activity_lines, 1);
         end
         if (bridge.activity_font ~= nil) then
-            bridge.activity_font.text =
-                'AGENT ACTIVITY - LOCAL ONLY\n' ..
-                bridge.activity_lines:concat('\n');
+            bridge.activity_font.text = activity_text(bridge.activity_lines);
         end
     end
 end
@@ -397,6 +458,27 @@ local function format_integer(value)
     end
 end
 
+local function goal_text(title, progress, current, target)
+    if (title ~= nil and progress ~= nil) then
+        -- The level and fishing overlays already supply their own prefixes.
+        title = title:match('^CURRENT GOAL:%s+(.+)$') or title:match('^GOAL:%s+(.+)$') or title;
+        title = hud_label(title, hud_columns - 10);
+        progress = hud_label(progress, hud_columns - 10);
+    else
+        -- Only the legacy gil goal has a numeric progress contract. Don't
+        -- infer a percentage from unrelated balances in custom goals.
+        local percent = math.min(100, math.floor(current * 100 / target));
+        local filled = math.floor(percent / 5);
+        title = 'EARN ' .. format_integer(target) .. ' GIL BEFORE QUESTING';
+        progress = format_integer(current) .. ' / ' .. format_integer(target) .. ' GIL   [' ..
+            hud_color(hud_mint, string.rep('#', filled)) ..
+            hud_color(hud_muted, string.rep('-', 20 - filled)) .. '] ' ..
+            hud_color(hud_gold, ('%3d%%'):fmt(percent));
+    end
+    return hud_color(hud_gold, 'GOAL      ') .. title .. '\n' ..
+        hud_color(hud_mint, 'PROGRESS  ') .. progress;
+end
+
 local function refresh_goal_overlay()
     if (bridge.goal_font == nil) then
         return;
@@ -406,16 +488,9 @@ local function refresh_goal_overlay()
         bridge.goal_font.text = '';
         return;
     end
-    if (bridge.goal_title ~= nil and bridge.goal_progress_label ~= nil) then
-        bridge.goal_font.text =
-            'CURRENT GOAL: ' .. bridge.goal_title .. '\n' ..
-            'PROGRESS: ' .. bridge.goal_progress_label;
-    else
-        bridge.goal_font.text =
-            'CURRENT GOAL: EARN ' .. format_integer(bridge.goal_target_gil) .. ' GIL BEFORE QUESTING\n' ..
-            'PROGRESS: ' .. format_integer(bridge.goal_current_gil) .. ' / ' ..
-            format_integer(bridge.goal_target_gil) .. ' GIL';
-    end
+    bridge.goal_font.text = goal_text(
+        bridge.goal_title, bridge.goal_progress_label, bridge.goal_current_gil, bridge.goal_target_gil
+    );
 end
 
 local function add_event(mode, message)
@@ -3618,29 +3693,29 @@ ashita.events.register('load', 'load_cb', function ()
     bridge.activity_font = fonts.new(
     {
         visible = true,
-        font_family = 'Arial',
-        font_height = 16,
-        color = 0xFFFFFFFF,
+        font_family = 'Consolas',
+        font_height = 17,
+        color = 0xFFF5F8FC,
         position_x = bridge.config.overlay_position_x or 1400,
         position_y = bridge.config.activity_overlay_position_y or 1230,
         background =
         {
             visible = true,
-            color = 0xB0000000,
+            color = 0xE10B1726,
         },
     });
     bridge.goal_font = fonts.new(
     {
         visible = false,
-        font_family = 'Arial',
+        font_family = 'Consolas',
         font_height = 18,
-        color = 0xFFFFD966,
+        color = 0xFFF5F8FC,
         position_x = bridge.config.overlay_position_x or 1400,
         position_y = bridge.config.goal_overlay_position_y or 1160,
         background =
         {
             visible = true,
-            color = 0xC0000000,
+            color = 0xEA101D2D,
         },
     });
     refresh_goal_overlay();
